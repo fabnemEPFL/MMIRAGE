@@ -1,4 +1,4 @@
-"""Real ``Dataset.map`` through ``_map_split`` with a filter step."""
+"""Real ``Dataset.map`` through ``map_split`` with a filter step."""
 
 from datasets import ClassLabel, Dataset, DatasetDict, Features, Image, Value
 from fake_processor import FakeConfig, FakeOutputVar
@@ -8,7 +8,7 @@ from mmirage.core.process.mapper import MMIRAGEMapper
 from mmirage.core.process.processors.filter.config import FilterStep
 from mmirage.core.process.variables import InputVar
 from mmirage.core.writer.renderer import TemplateRenderer
-from mmirage.shard_process import _map_split, rewrite_batch
+from mmirage.runtime.shard_worker import map_split, rewrite_batch
 
 OUTPUT_SCHEMA = {"source": "{{ text }}", "score": "{{ score }}"}
 TEXTS = ["long text", "no", "also long", "x"]
@@ -23,7 +23,7 @@ def _mapper(predicate: str = "score > 3") -> MMIRAGEMapper:
 
 
 def _run(split_ds: Dataset, remove_columns: bool, batch_size: int = 500) -> Dataset:
-    return _map_split(
+    return map_split(
         split_ds,
         mapper=_mapper(),
         renderer=TemplateRenderer(OUTPUT_SCHEMA),
@@ -110,7 +110,7 @@ def test_dataset_dict_selects_the_right_rows_per_split():
     renderer = TemplateRenderer(OUTPUT_SCHEMA)
     out = DatasetDict(
         {
-            split: _map_split(
+            split: map_split(
                 split_ds,
                 mapper=mapper,
                 renderer=renderer,
@@ -139,7 +139,7 @@ def test_no_filter_path_is_unchanged():
     )
     renderer = TemplateRenderer(OUTPUT_SCHEMA)
     ds = Dataset.from_dict({"text": TEXTS, "extra": [1, 2, 3, 4]})
-    out = _map_split(
+    out = map_split(
         ds,
         mapper=mapper,
         renderer=renderer,
