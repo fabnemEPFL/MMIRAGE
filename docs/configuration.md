@@ -368,6 +368,34 @@ A dictionary describing the structure of each output sample. Values are Jinja2 t
 
 If `true`, all original columns are removed from the dataset before writing; only columns defined in `output_schema` are kept. Defaults to `false`.
 
+### `processing_params.on_row_error` and `max_row_error_rate`
+
+A row fails when one of its input keys is missing, an input image cannot be
+found, or a processor cannot compute one of its outputs. A failed row never
+gets an empty value in place of the failed one, and its later outputs are not
+computed.
+
+```yaml
+processing_params:
+  on_row_error: drop        # drop | keep_null | fail
+  max_row_error_rate: 0.01  # share of a shard's rows that may fail
+```
+
+| Value | Effect |
+|---|---|
+| `drop` (default) | The row is left out of the shard, like a row a filter step rejects |
+| `keep_null` | The row is kept in place; the failed output and every later one are `null`, and a `__mmirage_errors__` column says why (`""` for rows that did not fail). Filter steps after the failure do not apply to it |
+| `fail` | The first failed row fails the shard |
+
+With `drop` and `keep_null`, a shard whose failed rows exceed
+`max_row_error_rate` of its input rows fails, with the counts per variable and
+the first errors in its status. Otherwise it succeeds and records
+`rows_errored`, `errors_by_output` and `first_errors` in its stats, which
+`mmirage check` and `mmirage stats` report.
+
+Before this setting existed, a missing input key failed the whole shard. It now
+drops the row; set `on_row_error: fail` to keep the old behaviour.
+
 ---
 
 ## `execution_params`
