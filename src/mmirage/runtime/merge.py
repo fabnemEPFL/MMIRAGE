@@ -357,7 +357,7 @@ def merge_from_config(
                 folder_name = f"{dataset_name}_{index}"
             output_dir = os.path.join(output_root, folder_name)
 
-        if all_succeeded and not _has_shard_dirs(dataset_dir):
+        if all_succeeded and not _has_shard_dirs(dataset_dir, successful_shards):
             for shard_id in successful_shards:
                 stats = read_status(shard_state_dir(shard_id, state_root)).stats
                 counts = stats.rows_written_by_dataset if stats else None
@@ -396,10 +396,13 @@ def merge_from_config(
     return reports
 
 
-def _has_shard_dirs(dataset_dir: str) -> bool:
-    """Whether ``dataset_dir`` exists and holds at least one shard_* folder."""
+def _has_shard_dirs(dataset_dir: str, successful_shards: List[int]) -> bool:
+    """Whether ``dataset_dir`` holds a successful shard's folder."""
     path = os.path.abspath(os.path.expandvars(os.path.expanduser(dataset_dir)))
-    return os.path.isdir(path) and bool(_list_shard_dirs(path))
+    return os.path.isdir(path) and any(
+        int(os.path.basename(shard).removeprefix("shard_")) in successful_shards
+        for shard in _list_shard_dirs(path)
+    )
 
 
 def main():

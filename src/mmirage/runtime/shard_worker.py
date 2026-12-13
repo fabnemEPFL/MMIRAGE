@@ -244,6 +244,8 @@ def map_split(
 
     # Filled in-process by rewrite_batch, one call per batch in dataset order.
     # Safe because num_proc is unset: the map runs in this process.
+    rows_seen_before = mapper.rows_seen.copy()
+    errors_before = mapper.rows_dropped_by_error.copy()
     kept: List[int] = []
     ds_processed = split_ds.map(
         rewrite_batch,
@@ -255,6 +257,7 @@ def map_split(
         fn_kwargs={**fn_kwargs, "kept": kept},
         remove_columns=split_ds.column_names,
     )
+    mapper.check_filter_errors(rows_seen_before, errors_before)
     if remove_columns or len(ds_processed) == 0:
         return ds_processed
 
@@ -525,14 +528,6 @@ def main():
                 # A 0-row dataset cannot be cast or saved; None means "nothing to write".
                 ds_to_save = drop_empty_splits(ds_processed)
                 if ds_to_save is None:
-                    # Nothing will be saved for this dataset, so an earlier
-                    # run's output would survive. Clear it for the same reason
-                    # as the empty-shard path above.
-                    if not args.export_prompts:
-                        cleanup_old_shard_data(dataset_out_dir(shard_id, ds_config))
-                        cleanup_old_shard_data(
-                            rounds.state_dir(ds_config.output_dir, shard_id)
-                        )
                     logger.info(
                         f"Shard {shard_id} wrote 0 rows for dataset {ds_idx}; "
                         "no output folder will be created."
@@ -577,9 +572,17 @@ def main():
             for ds_idx, (ds_config, ds_to_write) in enumerate(
                 zip(datasets_config, ds_processed_all)
             ):
-                if ds_to_write is None or args.export_prompts:
+                if args.export_prompts:
                     continue
                 out_dir = dataset_out_dir(shard_id, ds_config)
+                if ds_to_write is None:
+                    # Clear after checks so a fresh attempt that fails a check
+                    # does not delete an earlier run's output.
+                    cleanup_old_shard_data(out_dir)
+                    cleanup_old_shard_data(
+                        rounds.state_dir(ds_config.output_dir, shard_id)
+                    )
+                    continue
                 if pending:
                     # The final shard comes with `mmirage merge`; an earlier
                     # run's must not be mistaken for it.

@@ -134,6 +134,30 @@ def test_merge_skips_a_dataset_the_filter_emptied(tmp_path, use_output_root):
         assert status.stats.rows_written_by_dataset[0] == 0
 
 
+def test_merge_empty_dataset_ignores_stale_out_of_range_shard(tmp_path, config_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(config.read_text().replace("num_shards: 3", "num_shards: 2"))
+    cfg = load_mmirage_config(config_path)
+    for shard in range(2):
+        write_status(
+            shard_state_dir(shard, str(tmp_path / "state")),
+            ShardStatus(
+                status="success", stats=ShardStats(rows_written_by_dataset=[0])
+            ),
+        )
+    stale_shard = tmp_path / "out" / "shard_3"
+    stale_shard.mkdir(parents=True)
+    old_output = tmp_path / "out" / "merged"
+    old_output.mkdir()
+    (old_output / "stale").write_text("old rows")
+
+    (report,) = merge_from_config(cfg)
+
+    assert (report.used_shards, report.merged_rows, report.output_dir) == (0, 0, "")
+    assert not old_output.exists()
+    assert stale_shard.exists()
+
+
 def test_merge_rejects_deleted_shard_outputs(tmp_path, config_path):
     cfg = load_mmirage_config(config_path)
     assert cli.launch_pipeline(cfg, config_path) == 0

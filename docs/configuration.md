@@ -282,10 +282,13 @@ out of the shard; their requests were already submitted, so put a filter that
 does not need the results before the `batch_api` output to avoid paying for
 them.
 
-A row whose predicate raises — a missing value, `None` in a comparison, a
-misspelled attribute — is dropped and counted in `rows_dropped_by_error`
-rather than `rows_filtered`. A step whose predicate raises on every row it
-sees fails the shard, since that is a wrong predicate, not bad data.
+A row whose predicate raises — for example, `None` in a comparison, a missing
+attribute or key inside a variable, or a type error — is dropped and counted
+in `rows_dropped_by_error` rather than `rows_filtered`. If a declared input's
+source field is missing or null in a row, that is a row error handled by
+`on_row_error`: drop or keep_null within `max_row_error_rate`, or fail. The
+predicate never sees that row. A step whose predicate raises on every row it
+sees in a dataset split fails the shard.
 
 To let a model decide, compose an `llm` step with a typed `output_schema` and
 a filter on its verdict:
