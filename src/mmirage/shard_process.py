@@ -197,6 +197,8 @@ def _map_split(
 
     # Filled in-process by rewrite_batch, one call per batch in dataset order.
     # Safe because num_proc is unset: the map runs in this process.
+    rows_seen_before = mapper.rows_seen.copy()
+    errors_before = mapper.rows_dropped_by_error.copy()
     kept: List[int] = []
     ds_processed = split_ds.map(
         rewrite_batch,
@@ -214,6 +216,7 @@ def _map_split(
         },
         remove_columns=split_ds.column_names,
     )
+    mapper.check_filter_errors(rows_seen_before, errors_before)
     if remove_columns or len(ds_processed) == 0:
         return ds_processed
 
@@ -423,10 +426,6 @@ def main():
                 # A 0-row dataset cannot be cast or saved; None means "nothing to write".
                 ds_to_save = _drop_empty_splits(ds_processed)
                 if ds_to_save is None:
-                    # Nothing will be saved for this dataset, so an earlier
-                    # run's output would survive. Clear it for the same reason
-                    # as the empty-shard path above.
-                    _cleanup_old_shard_data(_dataset_out_dir(shard_id, ds_config))
                     logger.info(
                         f"Shard {shard_id} wrote 0 rows for dataset {ds_idx}; "
                         "no output folder will be created."
@@ -463,9 +462,10 @@ def main():
             for ds_idx, (ds_config, ds_to_write) in enumerate(
                 zip(datasets_config, ds_processed_all)
             ):
-                if ds_to_write is None:
-                    continue
                 out_dir = _dataset_out_dir(shard_id, ds_config)
+                if ds_to_write is None:
+                    _cleanup_old_shard_data(out_dir)
+                    continue
                 _save_dataset_atomic(ds_to_write, out_dir)
                 logger.info(f"✅ Saved dataset {ds_idx} shard in: {out_dir}")
 
