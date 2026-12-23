@@ -25,9 +25,15 @@ BAD_GPUS="$(printf '%s\n' "$GPU_INFO" | grep -iv 'A100' || true)"; [[ -z "$BAD_G
 
 SCALING_WORKLOAD="$REPO_ROOT/experiments/scaling/workload"; OVERHEAD_WORKLOAD="$REPO_ROOT/experiments/sglang_overhead/workload"
 TEXT_WORKLOAD="$REPO_ROOT/experiments/text_shortening/workload"; VLM_WORKLOAD="$REPO_ROOT/experiments/vlm_enrichment/workload"
-for f in "$SCALING_WORKLOAD/workload.jsonl" "$SCALING_WORKLOAD/metadata.json" "$SCALING_WORKLOAD/model_revisions.json" "$SCALING_WORKLOAD/publication_manifest.json" "$OVERHEAD_WORKLOAD/prompts.jsonl" "$OVERHEAD_WORKLOAD/warmup_prompts.jsonl" "$OVERHEAD_WORKLOAD/metadata.json" "$TEXT_WORKLOAD/workload.jsonl" "$VLM_WORKLOAD/rows.jsonl"; do [[ -f "$f" ]] || { echo "FATAL: missing H100-produced artifact: $f" >&2; exit 1; }; done
-python - <<'PY'
-import hashlib,json,subprocess
+# Only the workloads of the selected stages must be present and match the H100 manifest.
+NEEDED=("$SCALING_WORKLOAD/model_revisions.json" "$SCALING_WORKLOAD/publication_manifest.json")
+want scaling && NEEDED+=("$SCALING_WORKLOAD/workload.jsonl" "$SCALING_WORKLOAD/metadata.json")
+want overhead && NEEDED+=("$OVERHEAD_WORKLOAD/prompts.jsonl" "$OVERHEAD_WORKLOAD/warmup_prompts.jsonl" "$OVERHEAD_WORKLOAD/metadata.json")
+want text && NEEDED+=("$TEXT_WORKLOAD/workload.jsonl")
+want vlm && NEEDED+=("$VLM_WORKLOAD/rows.jsonl")
+for f in "${NEEDED[@]}"; do [[ -f "$f" ]] || { echo "FATAL: missing H100-produced artifact: $f" >&2; exit 1; }; done
+A100_STAGES="$STAGES" python - <<'PY'
+import hashlib,json,os,subprocess
 from pathlib import Path
 def sha(p):
  h=hashlib.sha256()
@@ -36,7 +42,10 @@ def sha(p):
  return h.hexdigest()
 s=Path('experiments/scaling/workload'); o=Path('experiments/sglang_overhead/workload'); t=Path('experiments/text_shortening/workload'); v=Path('experiments/vlm_enrichment/workload'); m=json.loads((s/'publication_manifest.json').read_text()); commit=(subprocess.run(['git','rev-parse','HEAD'],capture_output=True,text=True).stdout.strip() or 'no-git')
 if commit!=m['git_commit']: raise SystemExit(f"FATAL: code commit differs from H100: A100={commit}, H100={m['git_commit']}")
-for label,actual,expected in [('scaling',sha(s/'workload.jsonl'),m['scaling_workload_sha256']),('overhead prompts',sha(o/'prompts.jsonl'),m['overhead_prompts_sha256']),('overhead warmup',sha(o/'warmup_prompts.jsonl'),m['overhead_warmup_sha256']),('text',sha(t/'workload.jsonl'),m['text_workload_sha256']),('vlm rows',sha(v/'rows.jsonl'),m['vlm_rows_sha256'])]:
+stages=os.environ['A100_STAGES'].split()
+for stage,label,path,key in [('scaling','scaling',s/'workload.jsonl','scaling_workload_sha256'),('overhead','overhead prompts',o/'prompts.jsonl','overhead_prompts_sha256'),('overhead','overhead warmup',o/'warmup_prompts.jsonl','overhead_warmup_sha256'),('text','text',t/'workload.jsonl','text_workload_sha256'),('vlm','vlm rows',v/'rows.jsonl','vlm_rows_sha256')]:
+ if stage not in stages: continue
+ actual=sha(path); expected=m.get(key)
  if actual!=expected: raise SystemExit(f'FATAL: {label} SHA mismatch: {actual} != {expected}')
  print(f'{label} hash PASS: {actual}')
 print('git commit PASS:',commit); print('expected text model revision:',m['models']['Qwen/Qwen3-4B'])
