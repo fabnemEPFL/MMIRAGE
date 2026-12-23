@@ -144,7 +144,7 @@ def main() -> None:
         "warmup_prompts_jsonl": str(output_dir / "warmup_prompts.jsonl"),
     }
     (output_dir / "metadata.json").write_text(
-        json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8"
+        json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     print(json.dumps(metadata, indent=2, sort_keys=True))
 
