@@ -63,8 +63,8 @@ GENERATION_MARKER = (
 )
 PROGRESS = r"\bShard {shard}/\d+ dataset \d+[^\r\n]*?(\d+)/(\d+) \["
 # Default delay after the generation trigger. A 250-row shard generates for about
-# 12 s (4 batches of 64 rows, about 3 s each): 5 s lands after the first batch
-# and leaves about 7 s, more than two batches, before the shard would finish.
+# 12 s (4 batches of 64 rows, about 3 s each). The trigger fires about 1 s in, so
+# 5 s more lands after one or two batches and about 6 s before the shard finishes.
 DEFAULT_GENERATION_KILL_AFTER_SECONDS = 5.0
 # Generation is confirmed when the target GPU is this busy in consecutive fresh
 # NVML samples (the energy meter samples every 0.5 s).

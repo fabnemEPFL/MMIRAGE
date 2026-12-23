@@ -54,11 +54,10 @@ question is the whole user message (`prompt_text`). `prompt` is that message ren
 the Qwen3 chat template, thinking disabled: one user turn, then the assistant header and an
 empty think block. The raw client sends `prompt`; MMIRAGE and Data Designer send `prompt_text`
 and apply the same template. The paper's runs used an earlier workload in which `prompt_text`
-already held the chat markup, so every client sent a prompt wrapped twice (four `<|im_start|>`
-markers: two user turns, two
-assistant headers); the same prompt went to every client, so the comparison was matched, but the
-prompts were not the intended ones. The 16 warm-up prompts are the next 16
-questions at 250 and 500 prompts. s1K-1.1 has only 1,000 questions, so at 1,000 the warm-up
+already held the chat markup, so every client sent a prompt wrapped twice: four `<|im_start|>`
+markers, two user turns and two assistant headers. Every client got the same prompt, so the
+comparison was matched, but the prompts were not the intended ones. The 16 warm-up prompts are
+the next 16 questions at 250 and 500 prompts. s1K-1.1 has only 1,000 questions, so at 1,000 the warm-up
 reuses the first 16 measured prompts. One GPU, temperature 0, at most 1,024 output tokens, 64
 concurrent requests. Each client and repetition gets a fresh server with the same settings.
 The raw client and MMIRAGE always run in that order. The A100 client run at 1,000 prompts adds
@@ -80,17 +79,37 @@ engine and integration.
 ## Setup 3: recovery, RQ2 (`recovery/`)
 
 The first 4,000 rows of the Setup 2 workload, in 16 shards of 250 rows, run in waves of four
-shards, one per GPU, on four H100. In each wave that holds a target shard, `run_local.py` waits until the target shard
-has marked itself running, waits 30 s more, then sends it SIGTERM: shard 3 (one failure), or
-shards 1, 5, 9 and 13, all on GPU 1 (four failures).
-A run is rejected if a target shard finishes before the kill. A shard writes its output only when
-it completes, so a killed shard leaves nothing and its retry recomputes all of its rows. The
-retry relaunches the shards that MMIRAGE's shard state marks incomplete, in one wave.
+shards, one per GPU, on four H100. The target shards are shard 3 (one failure), or shards 1, 5, 9
+and 13, all on GPU 1 (four failures). In each wave that holds a target shard, `run_local.py
+--kill-trigger generation` waits until the target shard is generating, waits 5 s more, then sends
+it SIGTERM. Generating means two signals in order: the shard's progress bar has started, which the
+MMIRAGE worker does only after it has loaded its processors (the model), and then the target GPU
+is at 50% utilization or more in two consecutive NVML samples taken 0.5 s apart. A 250-row shard
+generates for about 12 s (four batches of 64 rows, about 3 s each). The trigger fires about 1 s
+into generation, so the kill lands about 6 s in, after one or two batches, and about 6 s before
+the shard would finish. Each kill event in `controller/phase_initial.json`
+records when the trigger fired and when the kill was sent, the target GPU's utilization and power
+at the kill, and the rows of the batches completed by then.
+
+The paper's runs used the earlier trigger: 30 s after the shard marked itself running. MMIRAGE
+marks a shard running before it loads the dataset and the model, and loading took 34 to 42 s, so
+every kill landed during model loading: the killed shard's GPU peaked at 67 to 202 W, against
+545 to 577 W for the generating GPUs.
+
+A run is rejected if a target shard finishes before the kill or if its trigger is never reached. A
+shard writes its output only when it completes, so a killed shard leaves nothing and its retry
+generates all of its rows again. `extract_results.py` reports the rows the killed shards had
+completed (`rows_lost_at_kill`) and estimates their output tokens from the retry's tokens per row;
+MMIRAGE does not count tokens before a shard completes, so lost tokens are estimated, not
+measured.
+
+The retry relaunches the shards that MMIRAGE's shard state marks incomplete, in one wave.
 `mmirage merge-dir` then merges the outputs. Validation checks that every row id appears once,
 in source order, and that completed shards' outputs are unchanged. Energy is metered per phase
 (`initial`, `retry_1`) over all four GPUs. Conditions: no failure, one, four; three repetitions
 each. Direct SGLang, DataTrove, NeMo Curator and Ray Data LLM ran the one- and four-failure
-conditions under the same controller, which defines the shards for them. The paper does not
+conditions under the same controller, which defines the shards for them, with the earlier kill
+trigger (`--kill-after-seconds 30` after the shard reports running). The paper does not
 compare their recovery. A full restart was not measured.
 
 ## Setup 4: other tasks and accelerators, RQ3 (`text_shortening/`, `vlm_enrichment/`)

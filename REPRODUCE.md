@@ -157,7 +157,8 @@ bash experiments/publication/run_h100.sh
 
 The dry run first runs the same checks as the real run (token, environments, four H100 GPUs). It
 then prints the commands of the scaling, recovery, text and VLM stages and a one-line summary of
-the endpoint stage, and changes no workload or result.
+the endpoint stage (only those of the selected stages with `--stages`), and changes no workload
+or result.
 
 The real run executes, in order:
 
@@ -303,7 +304,7 @@ print(f"{len(rows)} prompts, {bad} mismatches")
 PY
 ```
 
-On the paper's workload it prints `1000 prompts, 0 mismatches`.
+On the committed workload it prints `1000 prompts, 0 mismatches`.
 
 ### 7. Bring the results together and recompute the numbers
 
@@ -359,6 +360,77 @@ To read the numbers and figures on your machine (replace `h100-node` with the no
 rsync -a h100-node:mmirage-repro/mmirage-rerun/rerun/ rerun/
 ```
 
+### Rerun only Setups 1 and 3
+
+Both drivers take `--stages`. To rerun the endpoint benchmark (Setup 1) and the recovery
+experiment (Setup 3) on H100, set up the H100 node as in step 2 (all competitor environments:
+the recovery stage runs them too), then:
+
+```bash
+# On the H100 node:
+tmux new -s mmirage
+cd ~/mmirage-repro/mmirage-rerun
+source .venv/bin/activate
+export HF_TOKEN=hf_...
+export MMIRAGE_RECOVERY_ROOT=~/mmirage-repro/recovery-root
+mkdir -p "$MMIRAGE_RECOVERY_ROOT"
+bash experiments/publication/run_h100.sh --stages overhead,recovery --dry-run
+bash experiments/publication/run_h100.sh --stages overhead,recovery
+```
+
+The run prepares only the workloads these stages use (the scaling workload, whose first 4,000
+rows Setup 3 uses, and the three Setup 1 workloads), downloads both models, and clears only the
+results of these two stages. It updates the manifest instead of replacing it: the hashes of the
+workloads on disk are recomputed, and the hashes of workloads that are not on the node stay as the
+previous manifest recorded them. Without `--stages`, the driver runs every stage, as in step 3.
+
+To check where each kill landed (no GPU needed):
+
+```bash
+# On the H100 node, in the same shell:
+python - <<'PY'
+import glob, json, os
+root = os.environ["MMIRAGE_RECOVERY_ROOT"]
+for path in sorted(glob.glob(f"{root}/runs/fail_*/rep_*/controller/phase_initial.json")):
+    run = path.split("/runs/")[1].split("/controller")[0]
+    for e in json.load(open(path))["kill_events"]:
+        gpu = e["gpu_at_kill"] or {}
+        print(run, "shard", e["shard_id"], "trigger", e["triggered_after_launch_seconds"],
+              "kill", e["killed_after_launch_seconds"], "util", gpu.get("gpu_util_pct"),
+              "power", gpu.get("power_w"), "progress", e["progress_at_kill"])
+PY
+```
+
+Each kill should show a utilization near 100%, a power close to that of the generating GPUs (above
+500 W on H100), and between 64 and 192 of 250 rows done.
+
+To rerun Setup 1 and the Data Designer client comparison on A100, copy the new workloads and the
+manifest from the H100 node (*separate storage only*), set up the A100 node as in step 4 (only
+the main environment is needed), and run the `overhead` stage and then step 6:
+
+```bash
+# On your machine, before releasing the H100 node:
+mkdir -p transfer/workloads
+for d in scaling sglang_overhead; do
+  rsync -a --include='workload*/***' --exclude='*' \
+    "h100-node:mmirage-repro/mmirage-rerun/experiments/$d/" "transfer/workloads/$d/"
+done
+rsync -a transfer/workloads/ a100-node:mmirage-repro/mmirage-rerun/experiments/
+```
+
+```bash
+# On the A100 node:
+tmux new -s mmirage
+cd ~/mmirage-repro/mmirage-rerun
+source .venv/bin/activate
+export HF_TOKEN=hf_...
+bash experiments/publication/run_a100.sh --stages overhead --dry-run
+bash experiments/publication/run_a100.sh --stages overhead
+```
+
+With `--stages overhead`, the A100 driver checks only the Setup 1 workload against the H100
+manifest. Then run the commands of step 6 in the same shell.
+
 ### Run only the endpoint benchmark
 
 Setup 1 alone needs one GPU and only the main environment. Set up a node as in step 2 (the
@@ -399,7 +471,10 @@ record it in `experiments/scaling/workload/publication_manifest.json`. The paper
 | `UCSC-VLAA/MedTrinity-25M` (`25M_demo`) | `89e5c684794e5c4cc1af9e8f1a7798af7c937dbf` |
 | `simplescaling/s1K-1.1` | `96c411f1fe4c49d20f0e2a1565f61e1a28b0b84d` |
 
-Step 3 compares the manifest of your H100 run with the paper's. The commit, GPU and commit-note fields always differ. If a hash or revision differs, a
+Step 3 compares the manifest of your H100 run with the paper's. The commit, GPU and commit-note
+fields always differ, and so do `overhead_prompts_sha256` and `overhead_warmup_sha256`, because
+this revision renders the Setup 1 prompts through the chat template once (see
+[Run only the endpoint benchmark](#run-only-the-endpoint-benchmark)). If another hash or revision differs, a
 repository has moved on the Hub, and the workloads or the model differ from the paper's.
 
 ## Outputs
