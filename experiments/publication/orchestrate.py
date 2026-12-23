@@ -251,7 +251,9 @@ def recovery_plan(overwrite: bool, repetitions: int) -> list[dict[str, Any]]:
                 str(RECOVERY / "configs" / "mmirage_recovery.yaml"),
             ]
             if condition != "baseline":
-                run_cmd += ["--kill-after-seconds", "30"]
+                # Kill once the target shard is generating; run_local.py's default
+                # delay for this trigger lands inside its ~12 s generation window.
+                run_cmd += ["--kill-trigger", "generation"]
             if overwrite:
                 run_cmd.append("--overwrite")
             commands.append(run_cmd)

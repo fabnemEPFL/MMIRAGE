@@ -16,13 +16,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -53,6 +54,24 @@ from mmirage.runtime.state import read_status, shard_state_dir  # noqa: E402
 
 POD_ENTRYPOINT = EXPERIMENT_DIR / "scripts" / "run_pod.py"
 
+# The shard worker maps its rows with a progress bar described "Shard <id>/<last>
+# dataset <i>", which it starts only once its processors (the model) are loaded.
+# With INFO logging it also logs "Processing dataset <i> for shard <id>" just before.
+# The bar reports the rows of completed batches as "<done>/<total> [".
+GENERATION_MARKER = (
+    r"(?:\bShard {shard}/\d+ dataset \d+|Processing dataset \d+ for shard {shard}\b)"
+)
+PROGRESS = r"\bShard {shard}/\d+ dataset \d+[^\r\n]*?(\d+)/(\d+) \["
+# Default delay after the generation trigger. A 250-row shard generates for about
+# 12 s (4 batches of 64 rows, about 3 s each): 5 s lands after the first batch
+# and leaves about 7 s, more than two batches, before the shard would finish.
+DEFAULT_GENERATION_KILL_AFTER_SECONDS = 5.0
+# Generation is confirmed when the target GPU is this busy in consecutive fresh
+# NVML samples (the energy meter samples every 0.5 s).
+GENERATION_UTIL_PCT = 50.0
+GENERATION_UTIL_SAMPLES = 2
+GENERATION_UTIL_TIMEOUT_SECONDS = 60.0
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -71,6 +90,15 @@ def parse_args() -> argparse.Namespace:
         p.add_argument("--gpu-ids", default=DEFAULT_GPU_IDS)
         p.add_argument("--wait-timeout-seconds", type=int, default=21600)
         p.add_argument("--kill-after-seconds", type=float, default=None)
+        p.add_argument(
+            "--kill-trigger",
+            choices=["running", "generation"],
+            default="running",
+            help="Start the kill delay when the target shard marks itself running "
+            "(before it loads the model) or once it is generating: its progress bar "
+            "has started and its GPU is busy. With generation, --kill-after-seconds "
+            f"defaults to {DEFAULT_GENERATION_KILL_AFTER_SECONDS:g}.",
+        )
 
     run_p = subparsers.add_parser(
         "run-condition", help="Launch the initial clean or failure phase"
@@ -204,6 +232,89 @@ def wait_for_pod_running(
         time.sleep(2)
 
 
+def read_log_from(path: Path, offset: int) -> str:
+    try:
+        with path.open("rb") as handle:
+            handle.seek(offset)
+            return handle.read().decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def rows_done(log_text: str, shard: int) -> Optional[Dict[str, int]]:
+    """Rows of completed batches, from the last progress-bar update in the log."""
+    matches = re.findall(PROGRESS.format(shard=shard), log_text)
+    if not matches:
+        return None
+    done, total = matches[-1]
+    return {"rows_done": int(done), "rows_total": int(total)}
+
+
+def latest_gpu_sample(meter: Any, gpu: int) -> Optional[Dict[str, Any]]:
+    for sample in reversed(meter.samples):
+        if sample["gpu"] == gpu:
+            return sample
+    return None
+
+
+def wait_for_generation(
+    shard: int,
+    read_log: Callable[[], str],
+    read_gpu: Callable[[], Optional[Dict[str, Any]]],
+    alive: Callable[[], bool],
+    timeout_seconds: float,
+    util_timeout_seconds: float = GENERATION_UTIL_TIMEOUT_SECONDS,
+    poll_seconds: float = 0.25,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Dict[str, Any]:
+    """Wait until the shard has loaded its model and its GPU is generating.
+
+    Two signals, in order: the shard's progress bar (the worker starts it only
+    after its processors are loaded), then GENERATION_UTIL_SAMPLES consecutive
+    fresh samples of the target GPU at GENERATION_UTIL_PCT or more. Returns the
+    evidence; ``triggered`` is False if the shard exited or a wait timed out.
+    """
+    marker = re.compile(GENERATION_MARKER.format(shard=shard))
+    start = clock()
+    evidence: Dict[str, Any] = {"triggered": False}
+    while not marker.search(read_log()):
+        if not alive():
+            evidence["reason"] = "shard exited before its progress bar started"
+            return evidence
+        if clock() - start > timeout_seconds:
+            evidence["reason"] = "no progress bar before the timeout"
+            return evidence
+        sleep(poll_seconds)
+    evidence["processors_loaded_after_seconds"] = round(clock() - start, 3)
+    util_start = clock()
+    last_ts = None
+    busy: List[Dict[str, Any]] = []
+    while len(busy) < GENERATION_UTIL_SAMPLES:
+        if not alive():
+            evidence["reason"] = "shard exited before its GPU was busy"
+            return evidence
+        if clock() - util_start > util_timeout_seconds:
+            evidence["reason"] = "GPU utilization stayed low after the progress bar"
+            return evidence
+        sample = read_gpu()
+        if sample is not None and sample["timestamp"] != last_ts:
+            last_ts = sample["timestamp"]
+            busy = (
+                busy + [sample] if sample["gpu_util_pct"] >= GENERATION_UTIL_PCT else []
+            )
+        sleep(poll_seconds)
+    evidence.update(
+        {
+            "triggered": True,
+            "triggered_at": utc_now(),
+            "triggered_after_seconds": round(clock() - start, 3),
+            "trigger_gpu_samples": busy,
+        }
+    )
+    return evidence
+
+
 def collect_wave_logs(
     args: argparse.Namespace,
     condition: str,
@@ -251,6 +362,7 @@ def kill_shards(
     wave_phase: str,
     shards: Sequence[int],
     procs: Dict[int, subprocess.Popen[str]],
+    evidence: Optional[Dict[int, Callable[[], Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
     events = []
     for shard in shards:
@@ -262,6 +374,8 @@ def kill_shards(
             "requested_at": utc_now(),
             "method": "SIGTERM to local shard wrapper",
         }
+        if evidence and shard in evidence:
+            event.update(evidence[shard]())
         try:
             proc.send_signal(signal.SIGTERM)
             event["returncode"] = 0
@@ -317,25 +431,71 @@ def run_phase(
         procs: Dict[int, subprocess.Popen[str]] = {}
         launched_at: Dict[int, float] = {}
         gpu_by_shard: Dict[int, str] = {}
+        log_at: Dict[int, tuple[Path, int]] = {}
+        raw_dir = run_dir(args.shared_root, condition, rep) / "raw_logs" / wave_phase
         for offset, shard in enumerate(wave_shards):
             gpu_id = gpu_ids[offset % len(gpu_ids)]
             gpu_by_shard[shard] = gpu_id
+            log_path = raw_dir / f"{pod_name(condition, rep, wave_phase, shard)}.log"
+            log_at[shard] = (
+                log_path,
+                log_path.stat().st_size if log_path.exists() else 0,
+            )
             procs[shard] = launch_shard(args, condition, rep, wave_phase, shard, gpu_id)
             launched_at[shard] = time.monotonic()
 
         wave_fail_shards = [shard for shard in wave_shards if shard in fail_set]
         if wave_fail_shards:
+            triggers: Dict[int, Dict[str, Any]] = {}
             for shard in wave_fail_shards:
-                wait_for_pod_running(
-                    str(state_root),
-                    shard,
-                    previous_started_at.get(shard),
-                    procs[shard],
-                    args.wait_timeout_seconds,
+                if args.kill_trigger == "generation":
+                    triggers[shard] = wait_for_generation(
+                        shard,
+                        read_log=lambda s=shard: read_log_from(*log_at[s]),
+                        read_gpu=lambda s=shard: latest_gpu_sample(
+                            meter, int(gpu_by_shard[s])
+                        ),
+                        alive=lambda s=shard: procs[s].poll() is None,
+                        timeout_seconds=args.wait_timeout_seconds,
+                    )
+                else:
+                    wait_for_pod_running(
+                        str(state_root),
+                        shard,
+                        previous_started_at.get(shard),
+                        procs[shard],
+                        args.wait_timeout_seconds,
+                    )
+                    triggers[shard] = {"triggered": True, "triggered_at": utc_now()}
+                triggers[shard]["trigger"] = args.kill_trigger
+                triggers[shard]["triggered_after_launch_seconds"] = round(
+                    time.monotonic() - launched_at[shard], 3
                 )
             time.sleep(float(kill_after["seconds"]))
+
+            def at_kill(shard: int) -> Dict[str, Any]:
+                sample = latest_gpu_sample(meter, int(gpu_by_shard[shard]))
+                return {
+                    **triggers[shard],
+                    "gpu_id": gpu_by_shard[shard],
+                    "killed_after_launch_seconds": round(
+                        time.monotonic() - launched_at[shard], 3
+                    ),
+                    "gpu_at_kill": sample,
+                    "progress_at_kill": rows_done(read_log_from(*log_at[shard]), shard),
+                    "shard_alive_at_kill": procs[shard].poll() is None,
+                }
+
             kill_events.extend(
-                kill_shards(args, condition, rep, wave_phase, wave_fail_shards, procs)
+                kill_shards(
+                    args,
+                    condition,
+                    rep,
+                    wave_phase,
+                    wave_fail_shards,
+                    procs,
+                    {shard: (lambda s=shard: at_kill(s)) for shard in wave_fail_shards},
+                )
             )
 
         pod_records.extend(
@@ -366,6 +526,7 @@ def run_phase(
         "launched_shards": list(shards),
         "failed_shards_requested": list(fail_shards),
         "kill_after": kill_after,
+        "kill_trigger": args.kill_trigger if fail_shards else None,
         "kill_events": kill_events,
         "pods": pod_records,
     }
@@ -395,13 +556,18 @@ def handle_run_condition(args: argparse.Namespace) -> int:
     try:
         cfg = load_mmirage_config(args.config)
         fail_shards = CONDITION_FAILURE_SHARDS[args.condition]
-        kill_after = (
-            baseline_kill_after(
+        kill_after = None
+        if fail_shards and (
+            args.kill_trigger == "running" or args.kill_after_seconds is not None
+        ):
+            kill_after = baseline_kill_after(
                 args.shared_root, args.baseline_rep, args.kill_after_seconds
             )
-            if fail_shards
-            else None
-        )
+        elif fail_shards:
+            kill_after = {
+                "seconds": DEFAULT_GENERATION_KILL_AFTER_SECONDS,
+                "source": "default for --kill-trigger generation",
+            }
         summary = run_phase(
             args,
             args.condition,
@@ -423,6 +589,13 @@ def handle_run_condition(args: argparse.Namespace) -> int:
             raise RuntimeError(
                 f"shard(s) {survived} completed before the kill at {kill_after}; "
                 "the failure was not injected, pass a smaller --kill-after-seconds"
+            )
+        untriggered = [e for e in summary["kill_events"] if not e.get("triggered")]
+        if untriggered:
+            raise RuntimeError(
+                "kill trigger not reached for shard(s) "
+                f"{[e['shard_id'] for e in untriggered]}: "
+                f"{[e.get('reason') for e in untriggered]}"
             )
         write_json(rd / "controller" / "phase_initial.json", summary)
         if fail_shards:
