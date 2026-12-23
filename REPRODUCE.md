@@ -381,8 +381,9 @@ revision.
 The 1,000-prompt workload is committed in `$B/workload/`, so no preparation is needed. To
 regenerate it, run
 `python $B/scripts/prepare_workload.py --output-dir $B/workload --num-rows 1000 --dataset-revision 96c411f1fe4c49d20f0e2a1565f61e1a28b0b84d --model-revision "$REV"`;
-the result has the hashes in the publication manifest (`prompts.jsonl` `25e645422447aa57…`,
-`warmup_prompts.jsonl` `7b031ad9f0fa9192…`).
+the result has the sha256 hashes `be675e41f1cbcfc9…` (`prompts.jsonl`) and `d0c2da376d05a3e1…`
+(`warmup_prompts.jsonl`). The paper's runs used an earlier workload whose prompts went through the
+chat template twice (hashes `25e645422447aa57…` and `7b031ad9f0fa9192…` in the paper's manifest).
 
 ## Dataset and model revisions
 

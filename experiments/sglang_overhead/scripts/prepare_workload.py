@@ -22,10 +22,8 @@ DEFAULT_DATASET = "simplescaling/s1K-1.1"
 DEFAULT_SPLIT = "train"
 DEFAULT_MODEL = "Qwen/Qwen3-4B"
 EXPERIMENT_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_PROMPT_TEXT_TEMPLATE = (
-    "<|im_start|>user\n{question}\n<|im_end|>\n"
-    "<|im_start|>assistant\n<think>\n\n</think>\n"
-)
+# The question is the whole user message; the chat template is applied once, below.
+DEFAULT_PROMPT_TEXT_TEMPLATE = "{question}"
 
 
 def parse_args() -> argparse.Namespace:
@@ -107,6 +105,8 @@ def main() -> None:
             add_generation_prompt=True,
             enable_thinking=False,  # same as the MMIRAGE recipe's chat_template_kwargs
         )
+        if prompt.count("<|im_start|>user") != 1:
+            raise RuntimeError(f"Row {source_index}: prompt is not one user turn")
         rows.append(
             {
                 "source_index": source_index,
@@ -139,7 +139,7 @@ def main() -> None:
         "warmup_rows": args.warmup_rows,
         "warmup_rows_reused_from_measured": warmup_reused_from_measured,
         "prompt_text_template": DEFAULT_PROMPT_TEXT_TEMPLATE,
-        "prompt_construction": "MMIRAGE LLMProcessor behavior: Jinja prompt_text, then tokenizer.apply_chat_template(..., add_generation_prompt=True). Raw client uses the resulting prompt field.",
+        "prompt_construction": "prompt_text is the question. prompt is tokenizer.apply_chat_template([{'role': 'user', 'content': prompt_text}], tokenize=False, add_generation_prompt=True, enable_thinking=False), applied once. The raw client sends prompt; MMIRAGE and Data Designer send prompt_text as the user message and apply the same template once.",
         "measured_prompts_jsonl": str(output_dir / "prompts.jsonl"),
         "warmup_prompts_jsonl": str(output_dir / "warmup_prompts.jsonl"),
     }

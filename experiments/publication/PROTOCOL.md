@@ -49,8 +49,15 @@ audit recounts all paths with the tokenizer.
 
 ## Setup 1: endpoint overhead, RQ1 (`sglang_overhead/`)
 
-s1K-1.1 (revision `96c411f1fe4c`) questions, rendered once with the Qwen3 chat template with
-thinking disabled: 250, 500 and 1,000 measured prompts. The 16 warm-up prompts are the next 16
+s1K-1.1 (revision `96c411f1fe4c`) questions: 250, 500 and 1,000 measured prompts. Each
+question is the whole user message (`prompt_text`). `prompt` is that message rendered once with
+the Qwen3 chat template, thinking disabled: one user turn, then the assistant header and an
+empty think block. The raw client sends `prompt`; MMIRAGE and Data Designer send `prompt_text`
+and apply the same template. The paper's runs used an earlier workload in which `prompt_text`
+already held the chat markup, so every client sent a prompt wrapped twice (four `<|im_start|>`
+markers: two user turns, two
+assistant headers); the same prompt went to every client, so the comparison was matched, but the
+prompts were not the intended ones. The 16 warm-up prompts are the next 16
 questions at 250 and 500 prompts. s1K-1.1 has only 1,000 questions, so at 1,000 the warm-up
 reuses the first 16 measured prompts. One GPU, temperature 0, at most 1,024 output tokens, 64
 concurrent requests. Each client and repetition gets a fresh server with the same settings.
