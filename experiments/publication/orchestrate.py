@@ -224,7 +224,9 @@ def scaling_plan(
     return units
 
 
-def recovery_plan(overwrite: bool, repetitions: int) -> list[dict[str, Any]]:
+def recovery_plan(
+    overwrite: bool, repetitions: int, mmirage_only: bool = False
+) -> list[dict[str, Any]]:
     if repetitions != 3:
         raise SystemExit("Publication recovery requires exactly 3 repetitions")
     shared = _recovery_root()
@@ -295,7 +297,7 @@ def recovery_plan(overwrite: bool, repetitions: int) -> list[dict[str, Any]]:
             }
         )
 
-    for framework in RECOVERY_FRAMEWORKS:
+    for framework in [] if mmirage_only else RECOVERY_FRAMEWORKS:
         for condition in RECOVERY_NATIVE_CONDITIONS:
             commands = []
             for rep in range(1, 4):
@@ -496,12 +498,16 @@ def extraction_plan(repetitions: int) -> list[dict[str, Any]]:
 
 
 def build_plan(
-    stage: str, hardware: str, repetitions: int, overwrite: bool
+    stage: str,
+    hardware: str,
+    repetitions: int,
+    overwrite: bool,
+    mmirage_only: bool = False,
 ) -> list[dict[str, Any]]:
     if stage == "scaling":
         return scaling_plan(hardware, repetitions, overwrite)
     if stage == "recovery":
-        return recovery_plan(overwrite, repetitions)
+        return recovery_plan(overwrite, repetitions, mmirage_only)
     if stage == "recovery_extract":
         return extraction_plan(repetitions)
     if stage == "text":
@@ -561,6 +567,11 @@ def main() -> int:
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
+        "--mmirage-only",
+        action="store_true",
+        help="Recovery stage: run only the MMIRAGE conditions, not the native competitors.",
+    )
+    parser.add_argument(
         "--json", action="store_true", help="Print the machine-readable plan and exit."
     )
     args = parser.parse_args()
@@ -568,7 +579,9 @@ def main() -> int:
         raise SystemExit("--repetitions must be >= 1")
     template_stage = {"recovery_extract": "recovery"}.get(args.stage, args.stage)
     verify_templates([template_stage])
-    plan = build_plan(args.stage, args.hardware, args.repetitions, args.overwrite)
+    plan = build_plan(
+        args.stage, args.hardware, args.repetitions, args.overwrite, args.mmirage_only
+    )
     if args.json:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return 0

@@ -38,10 +38,15 @@ if want recovery; then check_env "Ray Data LLM" "$RAY_PYTHON" 'import ray, vllm'
 GPU_INFO="$(nvidia-smi --query-gpu=index,name,uuid,memory.total --format=csv,noheader 2>&1)" || { echo "FATAL: nvidia-smi failed." >&2; exit 1; }
 echo "$GPU_INFO"
 GPU_COUNT="$(printf '%s\n' "$GPU_INFO" | sed '/^[[:space:]]*$/d' | wc -l)"
-[[ "$GPU_COUNT" -eq 4 ]] || { echo "FATAL: expected exactly 4 GPUs, found $GPU_COUNT." >&2; exit 1; }
+# The endpoint benchmark (overhead) uses GPU 0 only, so it alone can run on fewer GPUs.
+if [[ "$STAGES" == "overhead" ]]; then
+  [[ "$GPU_COUNT" -ge 1 ]] || { echo "FATAL: no GPU found." >&2; exit 1; }
+else
+  [[ "$GPU_COUNT" -eq 4 ]] || { echo "FATAL: expected exactly 4 GPUs (or --stages overhead), found $GPU_COUNT." >&2; exit 1; }
+fi
 BAD_GPUS="$(printf '%s\n' "$GPU_INFO" | grep -iv 'H100' || true)"
 [[ -z "$BAD_GPUS" ]] || { echo "FATAL: not all GPUs are H100:" >&2; echo "$BAD_GPUS" >&2; exit 1; }
-echo "Hardware check PASS: 4x H100"
+echo "Hardware check PASS: ${GPU_COUNT}x H100"
 
 WRAPPER_DIR="$(mktemp -d)"; trap 'rm -rf "$WRAPPER_DIR"' EXIT
 make_python_wrapper() { local actual="$1" dest="$2"; cat >"$dest" <<EOF

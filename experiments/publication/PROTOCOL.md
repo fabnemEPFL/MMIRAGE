@@ -79,15 +79,15 @@ engine and integration.
 ## Setup 3: recovery, RQ2 (`recovery/`)
 
 The first 4,000 rows of the Setup 2 workload, in 16 shards of 250 rows, run in waves of four
-shards, one per GPU, on four H100. The target shards are shard 3 (one failure), or shards 1, 5, 9
+shards, one per GPU, on four A100 (the paper's runs before this revision used four H100). The target shards are shard 3 (one failure), or shards 1, 5, 9
 and 13, all on GPU 1 (four failures). In each wave that holds a target shard, `run_local.py
 --kill-trigger generation` waits until the target shard is generating, waits 5 s more, then sends
 it SIGTERM. Generating means two signals in order: the shard's progress bar has started, which the
 MMIRAGE worker does only after it has loaded its processors (the model), and then the target GPU
 is at 50% utilization or more in two consecutive NVML samples taken 0.5 s apart. A 250-row shard
-generates for about 12 s (four batches of 64 rows, about 3 s each). The trigger fires about 1 s
-into generation, so the kill lands about 6 s in, after one or two batches, and about 6 s before
-the shard would finish. Each kill event in `controller/phase_initial.json`
+generates for about 12 s on an H100 (four batches of 64 rows, about 3 s each), and longer on an
+A100. The trigger fires about 1 s into generation, so the kill lands about 6 s in, after one or
+two batches and before the shard would finish. Each kill event in `controller/phase_initial.json`
 records when the trigger fired and when the kill was sent, the target GPU's utilization and power
 at the kill, and the rows of the batches completed by then.
 

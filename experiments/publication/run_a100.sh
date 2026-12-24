@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Run the A100 experiments of the paper on four A100 GPUs.
 # Reuses the scaling, text, VLM and SGLang-overhead workloads written by the H100 run.
+# The recovery stage (not run by default) runs Setup 3's MMIRAGE conditions on the A100s.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"; cd "$REPO_ROOT"
 DRY_RUN=0; STAGES="scaling text vlm overhead"
 while [[ $# -gt 0 ]]; do case "$1" in
   --dry-run) DRY_RUN=1; shift ;;
   --stages) STAGES="${2//,/ }"; shift 2 ;;  # e.g. --stages text,vlm
-  *) echo "usage: bash experiments/publication/run_a100.sh [--dry-run] [--stages scaling,text,vlm,overhead]" >&2; exit 2 ;;
+  *) echo "usage: bash experiments/publication/run_a100.sh [--dry-run] [--stages scaling,text,vlm,overhead,recovery]" >&2; exit 2 ;;
 esac; done
-for st in $STAGES; do case "$st" in scaling|text|vlm|overhead) ;; *) echo "unknown stage: $st" >&2; exit 2 ;; esac; done
+for st in $STAGES; do case "$st" in scaling|text|vlm|overhead|recovery) ;; *) echo "unknown stage: $st" >&2; exit 2 ;; esac; done
 want() { [[ " $STAGES " == *" $1 "* ]]; }
 echo "A100 stages: $STAGES"
 export SETUPTOOLS_USE_DISTUTILS=local TOKENIZERS_PARALLELISM=false
@@ -29,7 +30,7 @@ SCALING_WORKLOAD="$REPO_ROOT/experiments/scaling/workload"; OVERHEAD_WORKLOAD="$
 TEXT_WORKLOAD="$REPO_ROOT/experiments/text_shortening/workload"; VLM_WORKLOAD="$REPO_ROOT/experiments/vlm_enrichment/workload"
 # Only the workloads of the selected stages must be present and match the H100 manifest.
 NEEDED=("$SCALING_WORKLOAD/model_revisions.json" "$SCALING_WORKLOAD/publication_manifest.json")
-want scaling && NEEDED+=("$SCALING_WORKLOAD/workload.jsonl" "$SCALING_WORKLOAD/metadata.json")
+{ want scaling || want recovery; } && NEEDED+=("$SCALING_WORKLOAD/workload.jsonl" "$SCALING_WORKLOAD/metadata.json")
 want overhead && NEEDED+=("$OVERHEAD_WORKLOAD/prompts.jsonl" "$OVERHEAD_WORKLOAD/warmup_prompts.jsonl" "$OVERHEAD_WORKLOAD/metadata.json")
 want text && NEEDED+=("$TEXT_WORKLOAD/workload.jsonl")
 want vlm && NEEDED+=("$VLM_WORKLOAD/rows.jsonl")
@@ -46,7 +47,7 @@ s=Path('experiments/scaling/workload'); o=Path('experiments/sglang_overhead/work
 if commit!=m['git_commit']: raise SystemExit(f"FATAL: code commit differs from H100: A100={commit}, H100={m['git_commit']}")
 stages=os.environ['A100_STAGES'].split()
 for stage,label,path,key in [('scaling','scaling',s/'workload.jsonl','scaling_workload_sha256'),('overhead','overhead prompts',o/'prompts.jsonl','overhead_prompts_sha256'),('overhead','overhead warmup',o/'warmup_prompts.jsonl','overhead_warmup_sha256'),('text','text',t/'workload.jsonl','text_workload_sha256'),('vlm','vlm rows',v/'rows.jsonl','vlm_rows_sha256')]:
- if stage not in stages: continue
+ if stage not in stages and not (stage=='scaling' and 'recovery' in stages): continue
  actual=sha(path); expected=m.get(key)
  if actual!=expected: raise SystemExit(f'FATAL: {label} SHA mismatch: {actual} != {expected}')
  print(f'{label} hash PASS: {actual}')
@@ -63,7 +64,7 @@ chmod +x "$dest"; }
 make_python_wrapper "$DATATROVE_PYTHON" "$WRAPPER_DIR/datatrove-python"; make_python_wrapper "$NEMO_PYTHON" "$WRAPPER_DIR/nemo-python"
 export MMIRAGE_DATATROVE_PYTHON="$WRAPPER_DIR/datatrove-python" MMIRAGE_NEMO_CURATOR_PYTHON="$WRAPPER_DIR/nemo-python"
 ORCH="$REPO_ROOT/experiments/publication/orchestrate.py"; OVERHEAD_RUN="$REPO_ROOT/experiments/sglang_overhead/scripts/run.py"
-if [[ "$DRY_RUN" -eq 1 ]]; then for st in scaling text vlm; do want $st && python "$ORCH" --stage $st --hardware a100 --repetitions 3 --overwrite --dry-run; done; want overhead && echo "overhead-plan: raw_sglang + mmirage_sglang, 3 reps, GPU0, concurrency64, max_tokens1024"; exit 0; fi
+if [[ "$DRY_RUN" -eq 1 ]]; then for st in scaling text vlm; do want $st && python "$ORCH" --stage $st --hardware a100 --repetitions 3 --overwrite --dry-run; done; want recovery && python "$ORCH" --stage recovery --hardware a100 --repetitions 3 --overwrite --mmirage-only --dry-run; want overhead && echo "overhead-plan: raw_sglang + mmirage_sglang, 3 reps, GPU0, concurrency64, max_tokens1024"; exit 0; fi
 python "$REPO_ROOT/experiments/publication/prefetch_models.py" --models Qwen/Qwen3-4B Qwen/Qwen3-VL-4B-Instruct --expected-json "$SCALING_WORKLOAD/model_revisions.json" --output-json "$SCALING_WORKLOAD/a100_model_prefetch.json"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 want scaling && [[ "${PUBLICATION_RESUME:-0}" != 1 ]] && rm -rf "$REPO_ROOT/experiments/scaling/results/a100"
@@ -77,5 +78,31 @@ TEXT_MODEL_REV="$(python -c 'import json; print(json.load(open("experiments/scal
 if want overhead; then
   python "$OVERHEAD_RUN" --workload-dir "$OVERHEAD_WORKLOAD" --output-dir "$REPO_ROOT/experiments/sglang_overhead/results/a100" --frameworks raw_sglang,mmirage_sglang --repetitions 3 --gpu-index 0 --concurrency 64 --max-tokens 1024 --temperature 0.0 --model-revision "$TEXT_MODEL_REV"
   for n in 250 500; do python "$OVERHEAD_RUN" --workload-dir "$REPO_ROOT/experiments/sglang_overhead/workload_n$n" --output-dir "$REPO_ROOT/experiments/sglang_overhead/results/a100_n$n" --frameworks raw_sglang,mmirage_sglang --repetitions 3 --gpu-index 0 --concurrency 64 --max-tokens 1024 --temperature 0.0 --model-revision "$TEXT_MODEL_REV"; done
+fi
+if want recovery; then
+  export MMIRAGE_RECOVERY_ROOT="${MMIRAGE_RECOVERY_ROOT:-/workspace/mmirage-recovery}"
+  # Rebuild the recovery input (the first 4,000 scaling rows) under the shared root, and check
+  # that the rebuilt scaling workload is the one this node already holds (checked above).
+  PREP_DIR="$(mktemp -d)"
+  HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0 python "$REPO_ROOT/experiments/scaling/scripts/prepare_workload.py" --output-dir "$PREP_DIR" --shared-root "$MMIRAGE_RECOVERY_ROOT"
+  cmp -s "$PREP_DIR/workload.jsonl" "$SCALING_WORKLOAD/workload.jsonl" || { echo "FATAL: rebuilt scaling workload differs from the H100 one." >&2; exit 1; }
+  rm -rf "$PREP_DIR"
+  if [[ "${PUBLICATION_RESUME:-0}" != 1 ]]; then
+    rm -rf "$REPO_ROOT/experiments/recovery/results"
+    for d in "$MMIRAGE_RECOVERY_ROOT/runs" "$MMIRAGE_RECOVERY_ROOT/results"; do [[ -d "$d" ]] && rm -rf "$d"; done
+  fi
+  python "$ORCH" --stage recovery --hardware a100 --repetitions 3 --overwrite --mmirage-only
+  python "$ORCH" --stage recovery_extract --hardware a100 --repetitions 3
+  python - <<'PY'
+import os, shutil
+from pathlib import Path
+repo=Path('.').resolve(); shared=Path(os.environ['MMIRAGE_RECOVERY_ROOT']); dest=repo/'experiments/recovery/results'; dest.mkdir(parents=True,exist_ok=True)
+if (shared/'results').exists():
+    for src in (shared/'results').iterdir():
+        if src.is_file(): shutil.copy2(src,dest/src.name)
+for src in (shared/'runs').rglob('*.json'):
+    target=dest/'evidence'/src.relative_to(shared); target.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(src,target)
+print(f'Persisted recovery JSON evidence under {dest}')
+PY
 fi
 echo "=== A100 publication suite complete ==="

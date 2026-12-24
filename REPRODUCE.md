@@ -362,9 +362,12 @@ rsync -a h100-node:mmirage-repro/mmirage-rerun/rerun/ rerun/
 
 ### Rerun only Setups 1 and 3
 
-Both drivers take `--stages`. To rerun the endpoint benchmark (Setup 1) and the recovery
-experiment (Setup 3) on H100, set up the H100 node as in step 2 (all competitor environments:
-the recovery stage runs them too), then:
+Both drivers take `--stages`. The paper's rerun of these two setups used one H100 GPU and four
+A100 GPUs: the endpoint benchmark (Setup 1) uses one GPU, so it runs on a node with a single H100,
+and the recovery experiment (Setup 3) needs four GPUs, so it runs on the A100 node.
+
+On the H100 node, set up the main environment as in step 2 (the competitor environments are not
+needed for this stage), then:
 
 ```bash
 # On the H100 node:
@@ -372,22 +375,55 @@ tmux new -s mmirage
 cd ~/mmirage-repro/mmirage-rerun
 source .venv/bin/activate
 export HF_TOKEN=hf_...
-export MMIRAGE_RECOVERY_ROOT=~/mmirage-repro/recovery-root
-mkdir -p "$MMIRAGE_RECOVERY_ROOT"
-bash experiments/publication/run_h100.sh --stages overhead,recovery --dry-run
-bash experiments/publication/run_h100.sh --stages overhead,recovery
+bash experiments/publication/run_h100.sh --stages overhead --dry-run
+bash experiments/publication/run_h100.sh --stages overhead
 ```
 
-The run prepares only the workloads these stages use (the scaling workload, whose first 4,000
-rows Setup 3 uses, and the three Setup 1 workloads), downloads both models, and clears only the
-results of these two stages. It updates the manifest instead of replacing it: the hashes of the
-workloads on disk are recomputed, and the hashes of workloads that are not on the node stay as the
-previous manifest recorded them. Without `--stages`, the driver runs every stage, as in step 3.
+With `--stages overhead` alone, the driver accepts one or more H100 GPUs and uses GPU 0. It
+prepares the three Setup 1 workloads, downloads both models, clears only the Setup 1 results, and
+updates the manifest instead of replacing it: the hashes of the workloads on disk are recomputed,
+and the hashes of workloads that are not on the node stay as the previous manifest recorded them.
+
+Copy the Setup 1 workloads, the scaling workload and the manifest to the A100 node (*separate
+storage only*). Setup 3 uses the first 4,000 rows of the scaling workload:
+
+```bash
+# On your machine, before releasing the H100 node:
+mkdir -p transfer/workloads
+for d in scaling sglang_overhead; do
+  rsync -a --include='workload*/***' --exclude='*' \
+    "h100-node:mmirage-repro/mmirage-rerun/experiments/$d/" "transfer/workloads/$d/"
+done
+rsync -a transfer/workloads/ a100-node:mmirage-repro/mmirage-rerun/experiments/
+```
+
+The scaling workload must be the one the manifest records. If the H100 node never prepared it,
+copy the one from the paper's run (the A100 driver checks its hash against the manifest).
+
+Set up the A100 node as in step 4 (only the main environment is needed), then run both stages:
+
+```bash
+# On the A100 node:
+tmux new -s mmirage
+cd ~/mmirage-repro/mmirage-rerun
+source .venv/bin/activate
+export HF_TOKEN=hf_...
+export MMIRAGE_RECOVERY_ROOT=~/mmirage-repro/recovery-root
+mkdir -p "$MMIRAGE_RECOVERY_ROOT"
+bash experiments/publication/run_a100.sh --stages overhead,recovery --dry-run
+bash experiments/publication/run_a100.sh --stages overhead,recovery
+```
+
+The driver checks the Setup 1 and scaling workloads against the H100 manifest. The recovery stage
+rebuilds the recovery input from the scaling workload under `$MMIRAGE_RECOVERY_ROOT`, checks that
+the rebuilt workload is identical, and runs only the MMIRAGE conditions (clean, one failure, four
+failures, three repetitions each). It does not run the native competitors, which the paper does
+not report. Then run the commands of step 6 in the same shell for the Data Designer comparison.
 
 To check where each kill landed (no GPU needed):
 
 ```bash
-# On the H100 node, in the same shell:
+# On the A100 node, in the same shell:
 python - <<'PY'
 import glob, json, os
 root = os.environ["MMIRAGE_RECOVERY_ROOT"]
@@ -401,35 +437,9 @@ for path in sorted(glob.glob(f"{root}/runs/fail_*/rep_*/controller/phase_initial
 PY
 ```
 
-Each kill should show a utilization near 100%, a power close to that of the generating GPUs (above
-500 W on H100), and between 64 and 192 of 250 rows done.
-
-To rerun Setup 1 and the Data Designer client comparison on A100, copy the new workloads and the
-manifest from the H100 node (*separate storage only*), set up the A100 node as in step 4 (only
-the main environment is needed), and run the `overhead` stage and then step 6:
-
-```bash
-# On your machine, before releasing the H100 node:
-mkdir -p transfer/workloads
-for d in scaling sglang_overhead; do
-  rsync -a --include='workload*/***' --exclude='*' \
-    "h100-node:mmirage-repro/mmirage-rerun/experiments/$d/" "transfer/workloads/$d/"
-done
-rsync -a transfer/workloads/ a100-node:mmirage-repro/mmirage-rerun/experiments/
-```
-
-```bash
-# On the A100 node:
-tmux new -s mmirage
-cd ~/mmirage-repro/mmirage-rerun
-source .venv/bin/activate
-export HF_TOKEN=hf_...
-bash experiments/publication/run_a100.sh --stages overhead --dry-run
-bash experiments/publication/run_a100.sh --stages overhead
-```
-
-With `--stages overhead`, the A100 driver checks only the Setup 1 workload against the H100
-manifest. Then run the commands of step 6 in the same shell.
+Each kill should show a utilization near 100% and a power close to that of the generating GPUs.
+The progress counts only completed batches of 64 rows, so on the slower A100 it can still read 0
+when the kill lands during the first batch.
 
 ### Run only the endpoint benchmark
 
